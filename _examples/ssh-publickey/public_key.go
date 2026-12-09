@@ -5,7 +5,7 @@ import (
 	"io"
 	"log"
 
-	"github.com/Mzack9999/ssh"
+	"github.com/projectdiscovery/ssh"
 	gossh "golang.org/x/crypto/ssh"
 )
 

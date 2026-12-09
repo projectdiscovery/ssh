@@ -1,4 +1,4 @@
-module github.com/Mzack9999/ssh
+module github.com/projectdiscovery/ssh
 
 go 1.17
 

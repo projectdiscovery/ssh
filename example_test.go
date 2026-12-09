@@ -4,7 +4,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Mzack9999/ssh"
+	"github.com/projectdiscovery/ssh"
 )
 
 func ExampleListenAndServe() {

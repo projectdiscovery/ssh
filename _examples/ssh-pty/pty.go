@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/Mzack9999/ssh"
+	"github.com/projectdiscovery/ssh"
 	"github.com/creack/pty"
 )
 

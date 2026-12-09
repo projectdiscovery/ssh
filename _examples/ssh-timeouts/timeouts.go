@@ -4,7 +4,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/Mzack9999/ssh"
+	"github.com/projectdiscovery/ssh"
 )
 
 var (
