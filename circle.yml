@@ -3,16 +3,16 @@ jobs:
   build-go-latest:
     docker:
     - image: golang:latest
-    working_directory: /go/src/github.com/Mzack9999/ssh
+    working_directory: /go/src/github.com/projectdiscovery/ssh
     steps:
     - checkout
     - run: go get
     - run: go test -v -race
 
-  build-go-1.17:
+  build-go-1.20:
     docker:
-    - image: golang:1.17
-    working_directory: /go/src/github.com/Mzack9999/ssh
+    - image: golang:1.20
+    working_directory: /go/src/github.com/projectdiscovery/ssh
     steps:
     - checkout
     - run: go get
@@ -23,4 +23,4 @@ workflows:
   build:
     jobs:
       - build-go-latest
-      - build-go-1.17
+      - build-go-1.20
