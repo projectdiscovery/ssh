@@ -146,32 +146,60 @@ func (srv *Server) config(ctx Context) *gossh.ServerConfig {
 			return srv.BannerHandler(ctx)
 		}
 	}
+	// Permissions set before the first auth attempt (in ConnCallback or
+	// BannerHandler, say) are saved once. Every attempt then starts from its
+	// own copy, so nothing an attempt sets is seen by the next one.
+	var (
+		basePerms     *gossh.Permissions
+		basePermsOnce sync.Once
+	)
+	beginAttempt := func(conn gossh.ConnMetadata) {
+		basePermsOnce.Do(func() {
+			basePerms = copyPermissions(ctx.Permissions().Permissions)
+		})
+		ctx.SetValue(ContextKeyPermissions, &Permissions{copyPermissions(basePerms)})
+		applyConnMetadata(ctx, conn)
+	}
+	// attemptPerms returns what the handler left in the context, which may
+	// be a new object if the handler replaced it.
+	attemptPerms := func() *gossh.Permissions {
+		perms := ctx.Permissions()
+		if perms.Permissions == nil {
+			perms.Permissions = &gossh.Permissions{}
+		}
+		return perms.Permissions
+	}
 	if srv.PasswordHandler != nil {
 		config.PasswordCallback = func(conn gossh.ConnMetadata, password []byte) (*gossh.Permissions, error) {
-			applyConnMetadata(ctx, conn)
+			beginAttempt(conn)
 			if ok := srv.PasswordHandler(ctx, string(password)); !ok {
-				return ctx.Permissions().Permissions, fmt.Errorf("permission denied")
+				return nil, fmt.Errorf("permission denied")
 			}
-			return ctx.Permissions().Permissions, nil
+			return attemptPerms(), nil
 		}
 	}
 	if srv.PublicKeyHandler != nil {
+		keys := &authKeys{keys: make(map[*gossh.Permissions]PublicKey)}
+		ctx.SetValue(contextKeyAuthKeys, keys)
 		config.PublicKeyCallback = func(conn gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
-			applyConnMetadata(ctx, conn)
+			beginAttempt(conn)
 			if ok := srv.PublicKeyHandler(ctx, key); !ok {
-				return ctx.Permissions().Permissions, fmt.Errorf("permission denied")
+				return nil, fmt.Errorf("permission denied")
 			}
-			ctx.SetValue(ContextKeyPublicKey, key)
-			return ctx.Permissions().Permissions, nil
+			// The key is only a candidate here: the client may not have
+			// signed with it yet. HandleConn picks the one that logged in.
+			perms := attemptPerms()
+			keys.add(perms, key)
+			return perms, nil
 		}
 	}
 	if srv.KeyboardInteractiveHandler != nil {
 		config.KeyboardInteractiveCallback = func(conn gossh.ConnMetadata, challenger gossh.KeyboardInteractiveChallenge) (*gossh.Permissions, error) {
-			applyConnMetadata(ctx, conn)
+			beginAttempt(conn)
 			if ok := srv.KeyboardInteractiveHandler(ctx, challenger); !ok {
-				return ctx.Permissions().Permissions, fmt.Errorf("permission denied")
+				return nil, fmt.Errorf("permission denied")
 			}
-			return ctx.Permissions().Permissions, nil
+			return attemptPerms(), nil
 		}
 	}
 	return config
@@ -305,6 +333,16 @@ func (srv *Server) HandleConn(newConn net.Conn) {
 	}
 	conn.handshakeDeadline = time.Time{}
 	conn.updateDeadline()
+	// Keep only what the attempt that logged in set. With no client auth
+	// there are no permissions, and the context keeps its own object.
+	if sshConn.Permissions != nil {
+		ctx.SetValue(ContextKeyPermissions, &Permissions{sshConn.Permissions})
+		if keys, ok := ctx.Value(contextKeyAuthKeys).(*authKeys); ok {
+			if key := keys.get(sshConn.Permissions); key != nil {
+				ctx.SetValue(ContextKeyPublicKey, key)
+			}
+		}
+	}
 	srv.trackConn(sshConn, true)
 	defer srv.trackConn(sshConn, false)
 

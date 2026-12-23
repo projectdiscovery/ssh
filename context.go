@@ -108,16 +108,60 @@ func newContext(srv *Server) (*sshContext, context.CancelFunc) {
 	return ctx, cancel
 }
 
+// contextKeyAuthKeys holds the public keys accepted during the handshake,
+// keyed by the permissions returned with them. Its value is an *authKeys.
+var contextKeyAuthKeys = &contextKey{"auth-keys"}
+
+type authKeys struct {
+	mu   sync.Mutex
+	keys map[*gossh.Permissions]PublicKey
+}
+
+func (a *authKeys) add(perms *gossh.Permissions, key PublicKey) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.keys[perms] = key
+}
+
+func (a *authKeys) get(perms *gossh.Permissions) PublicKey {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.keys[perms]
+}
+
+// copyPermissions returns a deep copy of perms. Nil maps stay nil.
+func copyPermissions(perms *gossh.Permissions) *gossh.Permissions {
+	out := &gossh.Permissions{}
+	if perms == nil {
+		return out
+	}
+	if perms.CriticalOptions != nil {
+		out.CriticalOptions = make(map[string]string, len(perms.CriticalOptions))
+		for k, v := range perms.CriticalOptions {
+			out.CriticalOptions[k] = v
+		}
+	}
+	if perms.Extensions != nil {
+		out.Extensions = make(map[string]string, len(perms.Extensions))
+		for k, v := range perms.Extensions {
+			out.Extensions[k] = v
+		}
+	}
+	return out
+}
+
 // this is separate from newContext because we will get ConnMetadata
 // at different points so it needs to be applied separately
 func applyConnMetadata(ctx Context, conn gossh.ConnMetadata) {
+	// The username can change between auth attempts on one connection,
+	// so it is refreshed on every call. The rest is set once.
+	ctx.SetValue(ContextKeyUser, conn.User())
 	if ctx.Value(ContextKeySessionID) != nil {
 		return
 	}
 	ctx.SetValue(ContextKeySessionID, hex.EncodeToString(conn.SessionID()))
 	ctx.SetValue(ContextKeyClientVersion, string(conn.ClientVersion()))
 	ctx.SetValue(ContextKeyServerVersion, string(conn.ServerVersion()))
-	ctx.SetValue(ContextKeyUser, conn.User())
 	ctx.SetValue(ContextKeyLocalAddr, conn.LocalAddr())
 	ctx.SetValue(ContextKeyRemoteAddr, conn.RemoteAddr())
 }
