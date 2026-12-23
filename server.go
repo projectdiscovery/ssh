@@ -160,14 +160,14 @@ func (srv *Server) config(ctx Context) *gossh.ServerConfig {
 		ctx.SetValue(ContextKeyPermissions, &Permissions{copyPermissions(basePerms)})
 		applyConnMetadata(ctx, conn)
 	}
-	// attemptPerms returns what the handler left in the context, which may
-	// be a new object if the handler replaced it.
+	// attemptPerms returns a new object holding what the handler left in the
+	// context, and stores it back there. A handler may put the same
+	// *gossh.Permissions in the context on every attempt, so no two attempts
+	// may share a pointer: the accepted key is found by that pointer.
 	attemptPerms := func() *gossh.Permissions {
-		perms := ctx.Permissions()
-		if perms.Permissions == nil {
-			perms.Permissions = &gossh.Permissions{}
-		}
-		return perms.Permissions
+		perms := copyPermissions(ctx.Permissions().Permissions)
+		ctx.SetValue(ContextKeyPermissions, &Permissions{perms})
+		return perms
 	}
 	if srv.PasswordHandler != nil {
 		config.PasswordCallback = func(conn gossh.ConnMetadata, password []byte) (*gossh.Permissions, error) {

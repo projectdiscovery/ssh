@@ -54,6 +54,14 @@ func recordSession(r *authRecord) Handler {
 		r.set("session.ext", copyMap(perms.Extensions))
 		r.set("session.crit", copyMap(perms.CriticalOptions))
 		r.set("session.key", s.PublicKey())
+		var extra map[any]any
+		if perms.ExtraData != nil {
+			extra = make(map[any]any, len(perms.ExtraData))
+			for k, v := range perms.ExtraData {
+				extra[k] = v
+			}
+		}
+		r.set("session.extra", extra)
 	}
 }
 
@@ -313,6 +321,108 @@ func TestAuthHandlerReplacesPermissions(t *testing.T) {
 	}
 }
 
+// A handler may put the same *gossh.Permissions in the context on every
+// attempt. Attempts must still not share a permissions pointer, or a key
+// that was only offered is taken for the one that logged in.
+func TestAuthSharedPermissionsObject(t *testing.T) {
+	t.Parallel()
+	newServer := func(r *authRecord) *Server {
+		shared := &gossh.Permissions{}
+		return &Server{
+			Handler: recordSession(r),
+			PublicKeyHandler: func(ctx Context, key PublicKey) bool {
+				ctx.Permissions().Permissions = shared
+				return true
+			},
+			PasswordHandler: func(ctx Context, password string) bool {
+				ctx.Permissions().Permissions = shared
+				return password == "pass"
+			},
+		}
+	}
+	wantKey := func(t *testing.T, r *authRecord, want gossh.Signer) {
+		t.Helper()
+		key, _ := r.get("session.key").(PublicKey)
+		if want == nil {
+			if key != nil {
+				t.Fatalf("Session.PublicKey() = %v; want nil", key)
+			}
+			return
+		}
+		if key == nil || !KeysEqual(key, want.PublicKey()) {
+			t.Fatalf("Session.PublicKey() = %v; want the signing key", key)
+		}
+	}
+	t.Run("unproven key then signing key", func(t *testing.T) {
+		t.Parallel()
+		a, b := newTestSigner(t), newTestSigner(t)
+		r := newAuthRecord()
+		runAuthSession(t, newServer(r), "user", gossh.PublicKeys(unprovenSigner{a}, b))
+		wantKey(t, r, b)
+	})
+	t.Run("signing key first of two", func(t *testing.T) {
+		t.Parallel()
+		a, b := newTestSigner(t), newTestSigner(t)
+		r := newAuthRecord()
+		runAuthSession(t, newServer(r), "user", gossh.PublicKeys(a, b))
+		wantKey(t, r, a)
+	})
+	t.Run("two unproven keys then password", func(t *testing.T) {
+		t.Parallel()
+		a, b := newTestSigner(t), newTestSigner(t)
+		r := newAuthRecord()
+		runAuthSession(t, newServer(r), "user",
+			gossh.PublicKeys(unprovenSigner{a}, unprovenSigner{b}), gossh.Password("pass"))
+		wantKey(t, r, nil)
+	})
+	t.Run("unproven key then password", func(t *testing.T) {
+		t.Parallel()
+		a := newTestSigner(t)
+		r := newAuthRecord()
+		runAuthSession(t, newServer(r), "user",
+			gossh.PublicKeys(unprovenSigner{a}), gossh.Password("pass"))
+		wantKey(t, r, nil)
+	})
+}
+
+// addExtra sets one ExtraData entry, creating the map if it is missing.
+func addExtra(ctx Context, key string) {
+	perms := ctx.Permissions()
+	if perms.ExtraData == nil {
+		perms.ExtraData = map[any]any{}
+	}
+	perms.ExtraData[key] = 1
+}
+
+func TestAuthExtraData(t *testing.T) {
+	t.Parallel()
+	r := newAuthRecord()
+	srv := &Server{
+		Handler: recordSession(r),
+		ConnCallback: func(ctx Context, conn net.Conn) net.Conn {
+			ctx.Permissions().ExtraData = map[any]any{"conn": 1}
+			return conn
+		},
+		PublicKeyHandler: func(ctx Context, key PublicKey) bool {
+			addExtra(ctx, "refused")
+			return false
+		},
+		PasswordHandler: func(ctx Context, password string) bool {
+			r.set("attempt.extra", len(ctx.Permissions().ExtraData))
+			addExtra(ctx, "pass")
+			return true
+		},
+	}
+	runAuthSession(t, srv, "user", gossh.PublicKeys(newTestSigner(t)), gossh.Password("pass"))
+	want := map[any]any{"conn": 1, "pass": 1}
+	if got, _ := r.get("session.extra").(map[any]any); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session ExtraData = %#v; want %#v", got, want)
+	}
+	if got := r.get("attempt.extra"); got != 1 {
+		t.Fatalf("password handler saw %v ExtraData entries; want 1", got)
+	}
+}
+
 func TestAuthSessionPublicKey(t *testing.T) {
 	t.Parallel()
 	t.Run("signed key", func(t *testing.T) {
@@ -453,17 +563,19 @@ func TestCopyPermissions(t *testing.T) {
 		t.Fatalf("copyPermissions(nil) = %#v; want empty permissions", got)
 	}
 	empty := copyPermissions(&gossh.Permissions{})
-	if empty.Extensions != nil || empty.CriticalOptions != nil {
+	if empty.Extensions != nil || empty.CriticalOptions != nil || empty.ExtraData != nil {
 		t.Fatalf("nil maps should stay nil, got %#v", empty)
 	}
 	src := &gossh.Permissions{
 		Extensions:      map[string]string{"e": "1"},
 		CriticalOptions: map[string]string{"c": "1"},
+		ExtraData:       map[any]any{"x": 1},
 	}
 	dst := copyPermissions(src)
+	dst.ExtraData["x"] = 2
 	dst.Extensions["e"] = "2"
 	dst.CriticalOptions["x"] = "1"
-	if src.Extensions["e"] != "1" || len(src.CriticalOptions) != 1 {
+	if src.Extensions["e"] != "1" || len(src.CriticalOptions) != 1 || src.ExtraData["x"] != 1 {
 		t.Fatalf("copy shares maps with the source: %#v", src)
 	}
 }

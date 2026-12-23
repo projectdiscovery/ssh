@@ -147,6 +147,12 @@ func copyPermissions(perms *gossh.Permissions) *gossh.Permissions {
 			out.Extensions[k] = v
 		}
 	}
+	if perms.ExtraData != nil {
+		out.ExtraData = make(map[any]any, len(perms.ExtraData))
+		for k, v := range perms.ExtraData {
+			out.ExtraData[k] = v
+		}
+	}
 	return out
 }
 
